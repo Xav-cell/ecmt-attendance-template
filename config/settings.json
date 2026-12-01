@@ -1,0 +1,7 @@
+{
+  "target_percentage": 75.0,
+  "low_margin_percentage": 80.0,
+  "projection_days": 45,
+  "safe_day_lookahead": 14,
+  "timezone": "Asia/Kolkata"
+}

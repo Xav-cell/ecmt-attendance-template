@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Attendance Dashboard</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --muted:#94a3b8; --text:#f8fafc; --red:#ef4444; --amber:#f59e0b; --green:#22c55e; --blue:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:14px; max-width:720px; margin-inline:auto; }
+    h1,h2,h3 { margin:0 0 8px; }
+    .card { background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
+    .muted { color:var(--muted); font-size:13px; }
+    .row { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+    .big { font-size:32px; font-weight:700; }
+    .pill { padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+    .below_target { background:rgba(239,68,68,.2); color:#fca5a5; }
+    .low_margin { background:rgba(245,158,11,.2); color:#fcd34d; }
+    .safe { background:rgba(34,197,94,.2); color:#86efac; }
+    .bar { height:7px; background:#334155; border-radius:999px; overflow:hidden; margin:6px 0; }
+    .bar > div { height:100%; }
+    .tabs { display:flex; gap:6px; overflow-x:auto; margin-bottom:12px; }
+    .tabs button { background:#1e293b; color:var(--muted); border:1px solid #334155; padding:8px 12px; border-radius:10px; font-size:13px; white-space:nowrap; }
+    .tabs button.active { background:var(--blue); color:#0f172a; border-color:var(--blue); font-weight:700; }
+    input, button.primary { width:100%; padding:11px; border-radius:10px; border:1px solid #334155; font-size:15px; }
+    input { background:#0f172a; color:var(--text); margin-bottom:10px; }
+    button.primary { background:var(--blue); color:#0f172a; font-weight:700; border:none; }
+    .warn { background:rgba(245,158,11,.15); border:1px solid var(--amber); color:#fde68a; padding:10px; border-radius:10px; margin-bottom:12px; font-size:13px; }
+    .item { padding:10px 0; border-bottom:1px solid #334155; }
+    .item:last-child { border-bottom:none; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div id="lock" class="card" style="margin-top:40px">
+    <h2>Private Attendance Dashboard</h2>
+    <p class="muted">Enter your dashboard passphrase to decrypt attendance data locally on this device.</p>
+    <input id="pw" type="password" placeholder="Passphrase" autocomplete="current-password" />
+    <label class="muted" style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+      <input id="rem" type="checkbox" style="width:auto;margin:0" checked /> Remember on this phone
+    </label>
+    <button class="primary" onclick="unlock()">Unlock</button>
+    <p id="err" style="color:#fca5a5;font-size:13px"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="row" style="margin-bottom:10px">
+      <div><h1 style="font-size:20px">Attendance Tracker</h1><div id="updated" class="muted"></div></div>
+      <button onclick="logout()" style="background:#334155;color:#fff;border:none;padding:6px 10px;border-radius:8px;font-size:12px">Lock</button>
+    </div>
+    <div id="stale" class="warn hidden"></div>
+
+    <div class="tabs">
+      <button class="active" onclick="showTab('overview', this)">Overview</button>
+      <button onclick="showTab('safedays', this)">Safe Days</button>
+      <button onclick="showTab('timetable', this)">Timetable</button>
+      <button onclick="showTab('calendar', this)">Calendar &amp; News</button>
+    </div>
+
+    <div id="tab-overview"></div>
+    <div id="tab-safedays" class="hidden"></div>
+    <div id="tab-timetable" class="hidden"></div>
+    <div id="tab-calendar" class="hidden"></div>
+  </div>
+
+<script>
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function decryptBundle(enc, pass) {
+  const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: b64(enc.salt), iterations: enc.iter, hash: "SHA-256" },
+    km, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
+  );
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(enc.iv) }, key, b64(enc.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function showTab(name, btn) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  ['overview','safedays','timetable','calendar'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+  });
+}
+
+function barColor(st) { return st === 'below_target' ? 'var(--red)' : (st === 'low_margin' ? 'var(--amber)' : 'var(--green)'); }
+
+function render(bundle) {
+  const d = bundle.latest, an = d.analysis, ov = an.overall, mo = d.monthly || {};
+  document.getElementById('updated').textContent = `Updated: ${d.meta.extracted_at_ist} (${d.meta.status.toUpperCase()})`;
+
+  const ageHours = (Date.now() - new Date(d.meta.extracted_at_iso).getTime()) / 36e5;
+  const staleEl = document.getElementById('stale');
+  if (ageHours > 30 || d.meta.status !== 'success') {
+    staleEl.classList.remove('hidden');
+    staleEl.textContent = (ageHours > 30 ? `Data is ${Math.round(ageHours)}h old. ` : '') + (d.meta.warnings || []).join(' | ');
+  }
+
+  let ovHtml = '';
+  const tv = an.today_verdict;
+  if (tv) {
+    if (tv.type === 'class_day') {
+      const ok = tv.safe_to_skip;
+      ovHtml += `<div class="card" style="border:1px solid ${ok ? 'var(--green)' : 'var(--red)'}">
+        <div class="row"><div><div class="muted">TODAY (${tv.date} · ${tv.day})</div><h2 style="margin:2px 0">${ok ? 'SAFE TO SKIP TODAY' : 'GO TO COLLEGE TODAY'}</h2></div>
+        <span class="pill ${ok ? 'safe' : 'below_target'}">${tv.periods} periods</span></div>
+        <div class="muted">${ok ? `Overall stays at ${tv.projected_overall_if_skipped}% and all subjects remain >=75%.` : `Skipping drops <75%: ${esc((tv.blockers||[]).join(', '))}`}</div>
+      </div>`;
+    } else {
+      ovHtml += `<div class="card" style="border:1px solid var(--green)">
+        <div class="row"><div><div class="muted">TODAY (${tv.date} · ${tv.day})</div><h2 style="margin:2px 0">${esc(tv.type.toUpperCase())}</h2></div>
+        <span class="pill safe">No classes</span></div>
+        <div class="muted">${esc(tv.title)}</div>
+      </div>`;
+    }
+  }
+  ovHtml += `<div class="card">
+    <div class="row"><div><div class="muted">OVERALL ATTENDANCE</div><div class="big">${ov.percentage}%</div></div>
+    <span class="pill ${ov.status}">${ov.present} / ${ov.working_hours} periods</span></div>
+    <div class="bar"><div style="width:${Math.min(100, ov.percentage||0)}%;background:${barColor(ov.status)}"></div></div>
+    <div class="muted">${ov.periods_needed > 0 ? `Need +${ov.periods_needed} consecutive periods for 75%` : `Buffer: ${ov.skippable_periods} skippable periods`}</div>
+    ${mo.total_working_hours ? `<div class="muted" style="margin-top:6px">Month ${mo.month}/${mo.year} (calc. from subjects): <b>${mo.percentage}%</b> (${mo.total_present}/${mo.total_working_hours})</div>` : ''}
+  </div>`;
+
+  if (an.attention_required.length) {
+    ovHtml += `<div class="card"><h3>Recovery Plan (&lt;75%)</h3>` + an.attention_required.map(s => {
+      const r = s.recovery_projection || {};
+      const txt = r.status === 'projected' ? `Est. recovery: ${r.date}` : `Only ${r.periods_available||0}p left before timetable end`;
+      return `<div class="item"><div class="row"><b>${esc(s.name)}</b><span class="pill below_target">+${s.periods_needed}p needed</span></div><div class="muted">${s.percentage}% (${s.present}/${s.working_hours}) · ${esc(txt)}</div></div>`;
+    }).join('') + `</div>`;
+  }
+
+  ovHtml += `<div class="card"><h3>All Active Subjects</h3>` + an.subjects.filter(s => s.working_hours > 0).map(s => `
+    <div class="item">
+      <div class="row"><b>${esc(s.name)}</b><span class="pill ${s.status}">${s.percentage}%</span></div>
+      <div class="bar"><div style="width:${Math.min(100, s.percentage||0)}%;background:${barColor(s.status)}"></div></div>
+      <div class="muted">${s.present}/${s.working_hours} present · ${s.periods_needed > 0 ? `Need +${s.periods_needed}p` : `Buffer: ${s.skippable_periods}p`}</div>
+    </div>`).join('') + `</div>`;
+  document.getElementById('tab-overview').innerHTML = ovHtml;
+
+  document.getElementById('tab-safedays').innerHTML = `<div class="card"><h3>Today &amp; Upcoming Class Days</h3><p class="muted">A day is SAFE only if skipping all periods keeps every subject &amp; overall at &ge;75%.</p>` +
+    an.upcoming_days.map(u => {
+      if (u.type !== 'class_day') return `<div class="item"><div class="row"><b>${u.is_today ? 'TODAY · ' : ''}${u.date} (${u.day.slice(0,3)})</b><span class="pill safe">${esc(u.type.toUpperCase())}</span></div><div class="muted">${esc(u.title)}</div></div>`;
+      return `<div class="item"><div class="row"><b>${u.is_today ? 'TODAY · ' : ''}${u.date} (${u.day.slice(0,3)}) · ${u.periods}p</b><span class="pill ${u.safe_to_skip?'safe':'below_target'}">${u.safe_to_skip?'SAFE TO SKIP':'DO NOT SKIP'}</span></div>
+        <div class="muted">${u.safe_to_skip ? `Overall after skip: ${u.projected_overall_if_skipped}%` : `Drops <75%: ${esc((u.blockers||[]).join(', '))}`}</div></div>`;
+    }).join('') + `</div>`;
+
+  const days = d.timetable.days || {};
+  document.getElementById('tab-timetable').innerHTML = `<div class="card"><h3>Weekly Timetable</h3><div class="muted">${esc(d.timetable.header)}</div>` +
+    Object.entries(days).map(([day, slots]) => `<div class="item"><b>${day}</b>` +
+      (slots.length ? slots.map(sl => `<div class="muted">${esc(sl.period)} (${esc(sl.time)}): ${esc(sl.subject)}</div>`).join('') : `<div class="muted">No scheduled classes</div>`) +
+    `</div>`).join('') + `</div>`;
+
+  document.getElementById('tab-calendar').innerHTML =
+    `<div class="card"><h3>Calendar Events (Current &amp; Next Month)</h3>` +
+    (d.calendar_events.length ? d.calendar_events.map(e => `<div class="item"><b>${e.date}</b> <span class="pill safe">${esc(e.category)}</span><div class="muted">${esc(e.title)}</div></div>`).join('') : `<div class="muted">No events found.</div>`) +
+    `</div><div class="card"><h3>Latest College Notices</h3>` +
+    (d.news.length ? d.news.map(n => `<div class="item"><b>${esc(n.title)}</b><div class="muted">${esc(n.date)}</div><div class="muted">${esc(n.summary)}</div></div>`).join('') : `<div class="muted">No notices.</div>`) + `</div>`;
+}
+
+async function tryUnlock(pass) {
+  const res = await fetch('data.enc.json?t=' + Date.now());
+  if (!res.ok) throw new Error('Encrypted data file not found.');
+  const bundle = await decryptBundle(await res.json(), pass);
+  document.getElementById('lock').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  render(bundle);
+}
+
+async function unlock() {
+  const pass = document.getElementById('pw').value;
+  document.getElementById('err').textContent = '';
+  try {
+    await tryUnlock(pass);
+    if (document.getElementById('rem').checked) localStorage.setItem('att_pw', pass);
+  } catch (e) {
+    document.getElementById('err').textContent = 'Wrong passphrase or unreadable data.';
+  }
+}
+
+function logout() { localStorage.removeItem('att_pw'); location.reload(); }
+
+window.addEventListener('load', () => {
+  const saved = localStorage.getItem('att_pw');
+  if (saved) tryUnlock(saved).catch(() => localStorage.removeItem('att_pw'));
+});
+</script>
+</body>
+</html>

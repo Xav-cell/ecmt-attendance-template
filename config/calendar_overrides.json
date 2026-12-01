@@ -1,0 +1,5 @@
+{
+  "cancel_classes": [],
+  "force_working": [],
+  "notes": "Add dates as {\"date\": \"YYYY-MM-DD\", \"category\": \"holiday|exam\", \"title\": \"...\"} inside cancel_classes."
+}

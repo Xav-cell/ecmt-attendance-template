@@ -1,0 +1,45 @@
+name: Daily College Attendance Tracker
+
+on:
+  schedule:
+    # 01:00 UTC = 06:30 AM IST (GitHub cron may experience minor delays)
+    - cron: "47 23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  track-attendance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run attendance tracker and send Telegram report
+        env:
+          FEDENA_USERNAME: ${{ secrets.FEDENA_USERNAME }}
+          FEDENA_PASSWORD: ${{ secrets.FEDENA_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PASSPHRASE: ${{ secrets.DASHBOARD_PASSPHRASE }}
+        run: python src/main.py
+
+      - name: Commit updated attendance data and encrypted dashboard
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ dashboard/data.enc.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update daily attendance data"
+            git push
+          fi
